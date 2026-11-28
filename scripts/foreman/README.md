@@ -204,6 +204,26 @@ upstream worker's step is `implemented` (the files exist), not until it is
 verified. Use it so GPU/data work starts while a documentary tail is still in
 verification.
 
+## Update for Human
+
+Every result-bearing issue stays verbose on purpose: that verbosity is the
+context the next turn reads, and it is never cut. On top of it, the issue opens
+with an **Update for Human** — up to three plain-language lines that explain, to
+someone who was not there, what just happened, the way you would explain it to a
+child. The foreman supplies it as `humanUpdate`:
+
+- `foreman_step` → the Issue (Plan) body;
+- `foreman_result` → the Issue (Implementation Results) body and retry comments;
+- `foreman_verify` → the verified comment (`good`) or the Fix issue (`no-good`),
+  and the `foreman:setup` issue for an environment failure.
+
+The plugin renders it as the first paragraph, titled `## Update for Human`, caps
+it at three lines and strips list markers; the normal verbose content is
+unchanged below it. The text is optional so older workers stay compatible, but
+the briefs ask the worker and the verifier to return it (`HUMAN:`), and the
+foreman carries it through. `scripts/foreman/tests/human-update-smoke.mjs` covers
+the first-paragraph placement, the cap and the no-input compatibility.
+
 ## Recursive self-improvement (RSI)
 
 `foreman_rsi` is the harness reflecting on itself, not on the product. It reads

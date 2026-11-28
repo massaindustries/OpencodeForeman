@@ -332,6 +332,27 @@ function clip(value, size, marker = "… [trimmed]") {
   if (scrubbed !== text) return clip(scrubbed, size, marker)
   return `${text.slice(0, Math.max(0, size))}\n${marker}`
 }
+// Every issue stays verbose on purpose: that verbosity is the context the next
+// turn reads, and it is not going away. On top of it, the result-bearing issues
+// (step created, implementation results, a fix, a verdict) open with an "Update
+// for Human": up to three plain-language lines that explain, to someone who was
+// not there, what just happened — the way you would explain it to a child. The
+// author (foreman or worker) supplies the text; this only formats it as the
+// first paragraph and caps it, so the human summary stays a summary.
+const HUMAN_UPDATE_LINES = 3
+const HUMAN_UPDATE_CHARS = 240
+function humanUpdateLines(text) {
+  return String(text ?? "")
+    .split("\n")
+    .map((line) => line.replace(/^\s*(?:[-*+]|\d+[.)])\s*/, "").trim())
+    .filter(Boolean)
+}
+function humanUpdateBlock(text) {
+  const lines = humanUpdateLines(text)
+  if (!lines.length) return ""
+  const picked = lines.slice(0, HUMAN_UPDATE_LINES).map((line) => `- ${clip(line, HUMAN_UPDATE_CHARS)}`)
+  return `## Update for Human\n\n${picked.join("\n")}\n\n`
+}
 // Compaction is about the loop history. In lazy plan mode the plan is not in
 // the prompt at all, so the default budget is small and configurable.
 function compactTokensFor() {
@@ -1059,7 +1080,7 @@ async function fileFollowUps(root, store, state, step, texts) {
   return created
 }
 
-function stepBody({ n, title, goal, acceptance, acceptanceCommands, acceptanceChecks, followUps, scope, dependsOn, externalDependencies, externalDependencyNumbers, state, unit, planRef }) {
+function stepBody({ n, title, goal, acceptance, acceptanceCommands, acceptanceChecks, followUps, scope, dependsOn, externalDependencies, externalDependencyNumbers, state, unit, planRef, humanUpdate }) {
   const criteria = acceptance.length ? acceptance.map((item) => `- [ ] ${item}`).join("\n") : "- [ ] (none declared)"
   const commands = acceptanceCommands.length ? `\`\`\`\n${acceptanceCommands.join("\n")}\n\`\`\`` : "(none declared)"
   const checks = Array.isArray(acceptanceChecks) && acceptanceChecks.length
@@ -1090,7 +1111,7 @@ ${unit.class === "integration" ? "- fan-in: this step closes the batch. It is th
   const planSection = planRef
     ? `\n**Plan section:** \`${planRef}\`\n${planRange ? `Read it in full: \`sed -n '${planRange[1]},${planRange[2]}p' ${shellQuote(state.planPath)}\`` : `Read the full section from \`${state.planPath}\` (search for the heading); do not rely on a summary.`}`
     : `\n**Plan section:** read the full relevant section from \`${state.planPath}\`; do not rely on a summary.`
-  return `# Step ${n} — ${title}
+  return `${humanUpdateBlock(humanUpdate)}# Step ${n} — ${title}
 
 **Plan:** \`${state.planPath}\`${planSection}
 **Branch:** \`${state.branch}\`${CONFIG.model ? `\n**Model:** \`${CONFIG.model}\`` : ""}
@@ -1134,7 +1155,7 @@ ${followUpBlock}
 }
 
 function implBody({ step, result }) {
-  return `# Implementation results — step ${step.n}
+  return `${humanUpdateBlock(result.humanUpdate)}# Implementation results — step ${step.n}
 
 Part of #${step.planIssue}
 
@@ -1172,7 +1193,7 @@ function fixBody({ step, verify, failing, repeat = 0, blockingFindings = [] }) {
       "",
     ].filter((line) => line !== null).join("\n")
     : ""
-  return `# Fix — step ${step.n}
+  return `${humanUpdateBlock(verify.humanUpdate)}# Fix — step ${step.n}
 
 Part of #${step.planIssue}
 Attempt: ${step.fixIssues.length + 1}
@@ -3146,6 +3167,9 @@ export default Plugin.define({
         verdict, commands, transcript,
         ...(reportPath ? { reportPath: path.isAbsolute(reportPath) ? reportPath : path.resolve(root, reportPath) } : {}),
         notes: clip(String(input?.notes ?? "").trim(), 2_000),
+        ...(humanUpdateLines(input?.humanUpdate).length
+          ? { humanUpdate: humanUpdateLines(input?.humanUpdate).slice(0, HUMAN_UPDATE_LINES).map((line) => clip(line, HUMAN_UPDATE_CHARS)).join("\n") }
+          : {}),
         ...(evidenceLevel === undefined ? {} : { evidenceLevel }),
         ...(followUps.length ? { followUps } : {}),
         ...(blockingFindings.length ? { blockingFindings } : {}),
@@ -3329,7 +3353,9 @@ export default Plugin.define({
       store.writeStep(n, "step.json", step)
       store.writeStep(n, "verify.json", accepted)
       await labelIssue(root, step.planIssue, "foreman:verified", repoOf(state))
+      const humanUpdate = humanUpdateBlock(verify.humanUpdate)
       await commentIssue(root, store, step.planIssue, [
+        ...(humanUpdate ? [humanUpdate.trimEnd(), ""] : []),
         "Verified by the foreman.",
         "",
         `- acceptance commands: ${acceptanceRuns.length} (all exit 0, ${acceptanceRuns.filter((item) => item.reused).length} reused receipt(s))`,
@@ -3385,9 +3411,11 @@ export default Plugin.define({
       // An environment failure is not a product defect and must not consume a
       // fix attempt: no worker can fix a missing interpreter or an absent model.
       if (failureClass === "environment") {
+        const setupHuman = humanUpdateBlock(verify.humanUpdate)
         const setup = await createIssue(root, store, {
           title: `[${loopNameOf(state)}] Setup — step ${stepCounter(state, n)}: ${step.title}`,
           body: [
+            ...(setupHuman ? [setupHuman.trimEnd(), ""] : []),
             `# Setup — step ${step.n}`,
             "",
             `Part of #${step.planIssue}`,
@@ -4649,6 +4677,7 @@ export default Plugin.define({
         input: objectSchema({
           title: { type: "string", description: "Short step title" },
           goal: { type: "string", description: "What the step must achieve, from the plan" },
+          humanUpdate: { type: "string", description: "Up to 3 short lines of plain language that explain, as if to a child, what this step is about. Rendered as the first paragraph, titled \"Update for Human\", above the normal content. One sentence per line, no jargon, no markdown." },
           planRef: { type: "string", description: "Exact plan section for this step: a 1-based line range such as \"120-260\" (preferred) or a heading. The issue tells the worker/verifier how to read it in full." },
           acceptance: { type: "array", items: { type: "string" }, description: "Falsifiable, blocking acceptance criteria. Prose, docs, provenance wording and out-of-scope polish belong in followUps, not here." },
           acceptanceCommands: { type: "array", items: { type: "string" }, description: "Exact shell commands from the plan. Required: the plugin runs them sequentially in the loop checkout before good." },
@@ -4788,6 +4817,7 @@ export default Plugin.define({
           }
           const body = stepBody({
             n, title, goal, acceptance, acceptanceCommands, acceptanceChecks, followUps, scope, dependsOn, planRef,
+            humanUpdate: String(input?.humanUpdate ?? ""),
             externalDependencies: dependency.external,
             externalDependencyNumbers: dependency.externalNumbers,
             state,
@@ -4930,6 +4960,7 @@ export default Plugin.define({
           command: { type: "string", description: "Acceptance command the worker ran" },
           exitCode: { type: "integer", description: "Exit code of that command (must be 0)" },
           summary: { type: "string", description: "One-paragraph summary of the change" },
+          humanUpdate: { type: "string", description: "Up to 3 short lines of plain language that explain, as if to a child, what the worker just did. Rendered as the first paragraph, titled \"Update for Human\", above the normal content. One sentence per line, no jargon, no markdown." },
           outputTail: { type: "string", description: "Last 20 lines of the command output" },
           durationMs: { type: "number", minimum: 0, description: "Wall-clock time of the implementation, in milliseconds, as reported by the worker (DURATION)" },
           worktree: { type: "string", description: "Path of the git worktree the worker used: the one foreman_worktree returned. A different path is ignored and retired; the step tree is canonical. Retired when the step is verified." },
@@ -4960,6 +4991,10 @@ export default Plugin.define({
           const command = String(input?.command ?? "").trim()
           const summary = String(input?.summary ?? "").trim()
           if (!command || !summary) return ok("REFUSED: command and summary are required.")
+          // The human-facing tl;dr: at most three plain lines, stored so a retry
+          // comment can repeat it without asking the worker again.
+          const humanUpdate = humanUpdateLines(input?.humanUpdate)
+            .slice(0, HUMAN_UPDATE_LINES).map((line) => clip(line, HUMAN_UPDATE_CHARS)).join("\n")
           // Optional telemetry (plan A5). An absent value is fine; a present one
           // must be a real number so the status median can never be poisoned.
           const rawDuration = input?.durationMs
@@ -5005,6 +5040,7 @@ export default Plugin.define({
             commit, command,
             exitCode: Number(input.exitCode),
             summary,
+            ...(humanUpdate ? { humanUpdate } : {}),
             outputTail: tail(input?.outputTail ?? ""),
             ...(durationMs === undefined ? {} : { durationMs }),
             ...(worktree ? { worktree } : {}),
@@ -5072,6 +5108,7 @@ export default Plugin.define({
           reportPath: { type: "string", description: "Path to the verifier's full report file. The plugin reads a bounded tail; use it instead of pasting the whole report into the transcript." },
           transcript: { type: "string", description: "What a real user observed (short summary; optional when reportPath is provided)" },
           notes: { type: "string", description: "What is still untested" },
+          humanUpdate: { type: "string", description: "Up to 3 short lines of plain language that explain, as if to a child, what the verdict means. Rendered as the first paragraph, titled \"Update for Human\", above the normal content: on the verified comment (good) or on the Fix issue (no-good). One sentence per line, no jargon, no markdown." },
           followUps: { type: "array", items: { type: "string" }, description: "Non-blocking findings: each becomes a foreman:followup issue and never gates the verdict. Use for prose, docs, provenance wording and out-of-scope polish." },
           blockingFindings: {
             type: "array",

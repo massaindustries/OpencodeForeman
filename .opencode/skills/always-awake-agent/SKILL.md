@@ -122,7 +122,7 @@ loop. Re-open one section only when the returned action is genuinely unclear.
    verbatim, then pass the same line range to `foreman_step` as `planRef`.
 3. Execute every returned action:
    - `create_step` → `foreman_step` with `unitId` when a graph exists, plus
-     title, goal, **blocking** `acceptance`, `acceptanceCommands` (or
+     title, goal, `humanUpdate`, **blocking** `acceptance`, `acceptanceCommands` (or
      `acceptanceChecks` with per-command `inputs`) and scope. Put prose, docs and
      provenance wording in `followUps`, never in `acceptance`. Every blocking
      acceptance carries an external oracle (see *Acceptance oracles*): a declared
@@ -165,7 +165,8 @@ loop. Re-open one section only when the returned action is genuinely unclear.
      in the `HARNESS:` repo, let the harness suite gate it, commit and push,
      `foreman_rsi_ship`, then call `foreman_next` to resume this loop. The
      cursor and active steps are unchanged. A red suite aborts it.
-4. Record what came back:
+4. Record what came back, always with a three-line `humanUpdate` (see
+   *Update for Human*):
    - worker → `foreman_result` (commit, command, exitCode, summary,
      outputTail, plus `durationMs` and `worktree` when the worker reported them)
    - verifier → `foreman_verify`
@@ -208,10 +209,12 @@ OUTPUT: <last 10 lines>
 DURATION: <wall-clock milliseconds>
 WORKTREE: <absolute path of your worktree>
 SUMMARY: <one paragraph>
+HUMAN: <three short plain lines, one sentence each, explaining to a non-expert what you just did; no jargon, no paths>
 ```
 
 `foreman_result` takes `durationMs` and `worktree` on top of the five required
-fields. The plugin runs the plugin-side acceptance itself, so a green claim that
+fields. Carry the worker's `HUMAN:` lines into `humanUpdate` so the issue opens
+with the Update for Human. The plugin runs the plugin-side acceptance itself, so a green claim that
 does not reproduce will be refused: the same commands run sequentially in the
 loop's own checkout before `good`, one non-zero exit refuses the verdict, a
 timeout is recorded as exit 124, and `HEAD` is re-checked after the run. The
@@ -264,7 +267,11 @@ REPORT: <absolute path of verify-report.md>
 BLOCKING: only for no-good; the acceptance index or failing command and the evidence
 FOLLOW_UPS: non-blocking items, one per line (they become issues)
 NOTES: what is still untested, max 10 lines
+HUMAN: <three short plain lines, one sentence each, explaining to a non-expert what the verdict means; no jargon, no paths>
 ```
+
+Carry the verifier's `HUMAN:` lines into `foreman_verify` `humanUpdate` so the
+verified comment (good) or the Fix issue (no-good) opens with the Update for Human.
 
 Before recording `good`, `foreman_verify` checks the loop checkout: `HEAD` must
 be the loop branch and the tree must be clean outside `.foreman/`, every
@@ -304,6 +311,23 @@ runs it when the step touches the plugin, the skill or the loop scripts.
 
 Issue bodies always carry: goal, acceptance checklist, scope files, evidence
 required, plan path, and `Part of #<parent>` for children.
+
+### Update for Human
+
+The issues stay verbose on purpose: that verbosity is the context the next turn
+reads, and it is never cut. On top of it, every result-bearing issue opens with a
+three-line **Update for Human** that the plugin renders as the first paragraph:
+
+- `foreman_step` → `humanUpdate`: what this step is about.
+- `foreman_result` → `humanUpdate`: what the worker just did.
+- `foreman_verify` → `humanUpdate`: what the verdict means — on the verified
+  comment for `good`, on the Fix issue for `no-good`.
+
+Write it the way you would explain it to a child: three short plain sentences, one
+per line, no jargon, no paths, no markdown. It is a tl;dr for a human watching the
+board; it never replaces or shortens the normal content and is never a substitute
+for evidence. When a result is reported to the operator in the foreman's own turn
+— a verdict, `plan complete`, a `coach upgrade` — lead with the same three lines.
 
 ### Human channel
 

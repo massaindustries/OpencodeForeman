@@ -80,7 +80,8 @@ not a start.
    or `ACTION: multi` with a numbered `ACTIONS:` list: launch the workers with
    `background: true` (all of them in the same message), run the verifier(s) up
    to `maxVerify`, then call `foreman_step` once per `create_step`.
-3. Record the result with `foreman_result` or `foreman_verify`.
+3. Record the result with `foreman_result` or `foreman_verify`, each carrying
+   its three-line `humanUpdate` (see **Update for Human**).
 4. End the turn.
 
 If `foreman_next` says `blocked`, report the blocker once and end the turn.
@@ -109,6 +110,25 @@ Then close the RSI cycle:
   the harness repo is clean and pushed, so publish first.
 
 A loop without a graph keeps the manual judgement.
+
+## Update for Human
+
+The issues stay verbose on purpose: that verbosity is the context the next turn
+reads, and it is never cut. On top of it, every **result-bearing** issue opens
+with a three-line **Update for Human** that the plugin renders as the first
+paragraph:
+
+- `foreman_step` → `humanUpdate`: what this step is about.
+- `foreman_result` → `humanUpdate`: what the worker just did.
+- `foreman_verify` → `humanUpdate`: what the verdict means — on the verified
+  comment for `good`, on the Fix issue for `no-good`.
+
+Write it the way you would explain it to a child: three short plain sentences,
+one per line, no jargon, no paths, no markdown. It is a tl;dr for a human
+watching the board; it never replaces or shortens the normal content and it is
+never a substitute for evidence. When you report a result to the operator in
+your own turn — a verdict, `plan complete`, a `coach upgrade` — lead with the
+same three lines.
 
 ## Human channel
 
