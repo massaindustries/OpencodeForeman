@@ -1466,22 +1466,42 @@ function fingerprintInputs(cwd, inputs) {
   return sha256(parts.join("\n"))
 }
 
-function normaliseChecks(value, fallbackCommands = []) {
+function normaliseChecks(value, fallbackCommands = [], defaultInputs = []) {
+  // A check that does not declare its inputs inherits the step scope: the
+  // command is assumed to read what the step owns, so an unrelated commit does
+  // not re-run a green command while a change to the step's own files still
+  // invalidates the receipt. An empty scope keeps the conservative whole-checkout
+  // fingerprint. A whole-repo command (the full suite on the fan-in step) must
+  // still declare `inputs: ["."]` on purpose.
+  const scope = stringList(defaultInputs)
+  const fallbackInputs = scope.length ? scope : ["."]
   const source = Array.isArray(value) ? value : []
   const checks = source
     .filter(isObject)
-    .map((item) => ({
-      command: String(item.command ?? "").trim(),
-      inputs: stringList(item.inputs),
-      ...(String(item.serialGroup ?? "").trim() ? { serialGroup: String(item.serialGroup).trim() } : {}),
-    }))
+    .map((item) => {
+      const inputs = stringList(item.inputs)
+      return {
+        command: String(item.command ?? "").trim(),
+        inputs: inputs.length ? inputs : fallbackInputs,
+        ...(String(item.serialGroup ?? "").trim() ? { serialGroup: String(item.serialGroup).trim() } : {}),
+      }
+    })
     .filter((item) => item.command)
   if (checks.length) return checks
   return (Array.isArray(fallbackCommands) ? fallbackCommands : [])
     .map((command) => String(command ?? "").trim())
     .filter(Boolean)
-    .map((command) => ({ command, inputs: ["."] }))
+    .map((command) => ({ command, inputs: fallbackInputs }))
 }
+
+// A per-unit step should not pay for the whole-repository suite: the full test
+// run and the root build belong to the integration (fan-in) step, where the
+// paths meet. A non-integration step that declares one is not refused (the plan
+// may be explicit) but the foreman is warned so the per-step acceptance stays
+// targeted and cheap.
+const WHOLE_REPO_COMMAND = /\b(?:npm|yarn|pnpm)\s+(?:run\s+)?(?:test|build)\b/i
+const wholeRepoCommands = (commands) =>
+  (Array.isArray(commands) ? commands : []).filter((command) => WHOLE_REPO_COMMAND.test(String(command ?? "")))
 
 async function runAcceptanceChecks(cwd, checks, timeout, receipts, commit) {
   const runs = []
@@ -3277,9 +3297,11 @@ export default Plugin.define({
       }
       const acceptanceCommands = stored.length ? stored : fromInput
       // Per-check inputs: a check that declares the paths it reads can reuse a
-      // passing receipt when those inputs did not change between attempts.
-      const inputChecks = normaliseChecks(input?.acceptanceChecks, [])
-      let acceptanceChecks = normaliseChecks(step.acceptanceChecks, [])
+      // passing receipt when those inputs did not change between attempts. A
+      // check that omits them inherits the step scope, so a re-verification of an
+      // unchanged step reuses its green commands instead of re-running them.
+      const inputChecks = normaliseChecks(input?.acceptanceChecks, [], step.scope)
+      let acceptanceChecks = normaliseChecks(step.acceptanceChecks, [], step.scope)
       if (inputChecks.length) {
         acceptanceChecks = inputChecks
         step.acceptanceChecks = inputChecks
@@ -3287,7 +3309,7 @@ export default Plugin.define({
         store.saveState(state)
         store.writeStep(n, "step.json", step)
       } else if (!acceptanceChecks.length) {
-        acceptanceChecks = normaliseChecks([], acceptanceCommands)
+        acceptanceChecks = normaliseChecks([], acceptanceCommands, step.scope)
       }
       const effectiveCommands = acceptanceChecks.length ? acceptanceChecks.map((check) => check.command) : acceptanceCommands
       const prepared = {
@@ -4811,10 +4833,10 @@ export default Plugin.define({
             type: "array",
             items: objectSchema({
               command: { type: "string" },
-              inputs: { type: "array", items: { type: "string" }, description: "Paths whose fingerprints invalidate this check's passing receipt. Omit for the whole checkout." },
+              inputs: { type: "array", items: { type: "string" }, description: "Paths whose fingerprints invalidate this check's passing receipt. Omit to fingerprint the step scope (the whole checkout only when the scope is empty); a whole-repository command must declare [\".\"] on purpose." },
               serialGroup: { type: "string", description: "Commands sharing a group must not overlap (local database, port); read-only groups may run in parallel." },
             }, ["command"]),
-            description: "Optional per-command inputs for receipt reuse. A check whose declared input fingerprints are unchanged since its last passing run is recorded as reused instead of re-run. When present, these are the step's commands.",
+            description: "Optional per-command inputs for receipt reuse. A check whose declared input fingerprints are unchanged since its last passing run is recorded as reused instead of re-run; omitted inputs default to the step scope. When present, these are the step's commands. Put the whole-repository suite on the integration (fan-in) step, not on every unit.",
           },
           followUps: { type: "array", items: { type: "string" }, description: "Non-blocking findings (docs, prose, provenance wording, out-of-scope polish). Each becomes a foreman:followup issue and never gates the step or the plan." },
           unitId: { type: "string", description: "Plan unit id. Required when the loop has a graph (foreman_graph): the step implements that unit and only that unit." },
@@ -4849,10 +4871,13 @@ export default Plugin.define({
           const title = String(input?.title ?? "").trim()
           const goal = String(input?.goal ?? "").trim()
           if (!title || !goal) return ok("REFUSED: title and goal are required.")
+          // The step scope is also the default fingerprint for an acceptance
+          // check that does not declare its own inputs (see normaliseChecks).
+          const scope = normaliseScope(input?.scope, root)
           const rawCommands = Array.isArray(input?.acceptanceCommands)
             ? input.acceptanceCommands.map((item) => String(item ?? "")).filter((item) => item.trim())
             : []
-          const acceptanceChecks = normaliseChecks(input?.acceptanceChecks, [])
+          const acceptanceChecks = normaliseChecks(input?.acceptanceChecks, [], scope)
           const acceptanceCommands = acceptanceChecks.length ? acceptanceChecks.map((check) => check.command) : rawCommands
           const followUps = stringList(input?.followUps)
           if (!acceptanceCommands.length) return ok(ACCEPT_REQUIRED)
@@ -4925,7 +4950,6 @@ export default Plugin.define({
             return ok(`REFUSED: kind is derived from the unit class: unit ${unit.id} is ${unit.class}, not an integration unit.`)
           }
           const kind = unit ? (unit.class === "integration" ? "integration" : "") : requestedKind
-          const scope = normaliseScope(input?.scope, root)
           const scopeRefused = checkScope(unit ? stepsBlockingUnit(state, unit.id) : state.steps, scope, kind)
           if (scopeRefused) return ok(scopeRefused)
           const n = Number(state.cursor ?? 0) + 1
@@ -4981,13 +5005,15 @@ export default Plugin.define({
           store.saveState(state)
           store.writeStep(n, "step.json", step)
           store.appendLedger({ type: "step", step: n, issue: created.number, title })
+          const broadCommands = kind === "integration" ? [] : wholeRepoCommands(acceptanceCommands)
           return ok([
             `STEP ${n} created: #${created.number} ${created.url}`,
             unit ? `- unit: ${unit.id} (${unit.class})${unit.dependsOn.length ? ` after ${unit.dependsOn.join(", ")}` : ""}${kind ? ` · kind ${kind}` : ""}` : null,
             planRef ? `- plan section: ${planRef} (the issue contains the exact read command)` : null,
             unit?.class === "integration" ? `- fan-in: the acceptance for ${unit.id} is recorded now, before the parallel workers start. This step is held until ${unit.dependsOn.join(", ")} are verified, and it is the only step allowed to hold a barrel.` : null,
             `- acceptance commands: ${acceptanceCommands.length} (executed by the plugin before good)`,
-            acceptanceChecks.length ? `- acceptance checks: ${acceptanceChecks.length} with declared inputs (unchanged inputs reuse a passing receipt)` : null,
+            acceptanceChecks.length ? `- acceptance checks: ${acceptanceChecks.length} with declared inputs (unchanged inputs reuse a passing receipt; omitted inputs default to the step scope)` : null,
+            broadCommands.length ? `- WARNING: this is not the integration fan-in but declares ${broadCommands.map((command) => `\`${command}\``).join(", ")}. Per-unit acceptance should be the unit's own suite; the whole-repository command belongs to the fan-in step, otherwise every unit pays for the full run.` : null,
             followUps.length ? `- follow-ups (non-blocking): ${followUps.length}${followUpIssues.length ? ` — filed as ${followUpIssues.map((issue) => `#${issue}`).join(", ")}` : ""}` : null,
             dependency.external.length ? `- external dependencies: ${dependency.external.join(", ")} (annotated in the issue)` : null,
             dependency.externalNumbers.length ? `- external numbers: ${dependency.externalNumbers.map((issue) => `#${issue}`).join(", ")} (annotated in the issue)` : null,
@@ -5250,10 +5276,10 @@ export default Plugin.define({
             type: "array",
             items: objectSchema({
               command: { type: "string" },
-              inputs: { type: "array", items: { type: "string" }, description: "Paths whose fingerprints invalidate this check's passing receipt. Omit for the whole checkout." },
+              inputs: { type: "array", items: { type: "string" }, description: "Paths whose fingerprints invalidate this check's passing receipt. Omit to fingerprint the step scope (the whole checkout only when the scope is empty)." },
               serialGroup: { type: "string", description: "Commands sharing a group must not overlap (local database, port); read-only groups may run in parallel." },
             }, ["command"]),
-            description: "Optional per-command inputs. A passing receipt with the same input fingerprints is reused instead of re-running the command. For legacy steps this also persists the checks on the step.",
+            description: "Optional per-command inputs. A passing receipt with the same input fingerprints is reused instead of re-running the command; omitted inputs default to the step scope. For legacy steps this also persists the checks on the step.",
           },
           metaCommand: { type: "string", description: "Kept for compatibility: recorded, but no longer decides the verdict" },
           metaExitCode: { type: "integer", description: "Kept for compatibility: recorded, but no longer decides the verdict" },

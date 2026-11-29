@@ -572,6 +572,77 @@ await scenario("receipts: unchanged inputs reuse a passing check instead of re-r
   assert.equal(verify.acceptanceRuns[0].durationMs, 0)
 })
 
+await scenario("receipts: omitted inputs default to the step scope, so an unchanged step reuses its green commands", async () => {
+  const repo = makeRepo({ extraFiles: { "count.txt": "1\n" } })
+  const command = "false"
+  const content = fs.readFileSync(path.join(repo.dir, "count.txt"))
+  const digest = createHash("sha256").update(content).digest("hex")
+  const inputsHash = createHash("sha256").update(`count.txt:${content.length}:${digest}`).digest("hex")
+  const key = createHash("sha256").update(`${command}\u0000${inputsHash}`).digest("hex")
+  const step = legacyStep({
+    acceptanceCommands: [command],
+    scope: ["count.txt"],
+    acceptanceReceipts: {
+      [key]: { command, inputs: ["count.txt"], inputsHash, exitCode: 0, at: new Date().toISOString(), commit: repo.head },
+    },
+  })
+  writeState(repo, { steps: [step], cursor: 1, current: 1 })
+  const tools = await loadTools(repo.dir)
+  const message = await call(tools, "foreman_verify", {
+    step: 1, verdict: "good",
+    commands: [{ command: "echo verified", exitCode: 0 }],
+    transcript: "user saw the scoped receipt reused",
+  })
+  assert.match(message, /^VERIFIED step 1\./)
+  const verify = readStep(repo, 1, "verify.json")
+  assert.equal(verify.acceptanceRuns[0].reused, true, "omitted inputs must fingerprint the step scope, so the false command is not re-run")
+  assert.equal(verify.acceptanceRuns[0].durationMs, 0)
+  assert.equal(verify.acceptanceChecks[0].inputs[0], "count.txt", "the persisted check carries the step scope as its inputs")
+})
+
+await scenario("receipts: an explicit whole-repository command does not reuse a scoped receipt", async () => {
+  const repo = makeRepo({ extraFiles: { "count.txt": "1\n", "other.txt": "x\n" } })
+  const command = "printf ok"
+  const content = fs.readFileSync(path.join(repo.dir, "count.txt"))
+  const digest = createHash("sha256").update(content).digest("hex")
+  const inputsHash = createHash("sha256").update(`count.txt:${content.length}:${digest}`).digest("hex")
+  const key = createHash("sha256").update(`${command}\u0000${inputsHash}`).digest("hex")
+  const step = legacyStep({
+    acceptanceCommands: [command],
+    acceptanceChecks: [{ command, inputs: ["."] }],
+    scope: ["count.txt"],
+    acceptanceReceipts: {
+      [key]: { command, inputs: ["count.txt"], inputsHash, exitCode: 0, at: new Date().toISOString(), commit: repo.head },
+    },
+  })
+  writeState(repo, { steps: [step], cursor: 1, current: 1 })
+  const tools = await loadTools(repo.dir)
+  const message = await call(tools, "foreman_verify", {
+    step: 1, verdict: "good",
+    commands: [{ command: "echo verified", exitCode: 0 }],
+    transcript: "an explicit whole-checkout check must re-run",
+  })
+  assert.match(message, /^VERIFIED step 1\./)
+  const verify = readStep(repo, 1, "verify.json")
+  assert.equal(verify.acceptanceRuns[0].reused, false, "explicit [\".\"] inputs must not reuse a scope-only receipt")
+})
+
+await scenario("guidance: a non-fan-in step declaring the whole-repository suite is warned, not refused", async () => {
+  const repo = makeRepo()
+  writeState(repo, { steps: [], cursor: 0, units: [] })
+  const tools = await loadTools(repo.dir)
+  const created = await call(tools, "foreman_step", {
+    title: "broad acceptance",
+    goal: "warn when a per-unit step pays for the full suite",
+    acceptance: ["npm test exits 0"],
+    acceptanceCommands: ["npm test"],
+    scope: ["backend/api"],
+  })
+  assert.match(created, /^STEP 1 created/)
+  assert.match(created, /WARNING: this is not the integration fan-in but declares/)
+})
+
+
 await scenario("environment: a missing tool blocks the loop without a fix attempt", async () => {
   const repo = makeRepo()
   writeState(repo, { steps: [legacyStep({ acceptanceCommands: ["echo ok"] })], cursor: 1, current: 1 })

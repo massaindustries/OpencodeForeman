@@ -293,10 +293,15 @@ actually proved; a second move returns a refusal.
 A step may declare `acceptanceChecks` (per-command `inputs`). The plugin
 fingerprints those inputs and, when a passing receipt exists for the same
 fingerprint, records the check as `reused` instead of running it again. A
-doc-only fix therefore does not re-run the data pipeline; a code or data change
-invalidates the receipt. On `good` the plugin files every `followUps` item as a
-`foreman:followup` issue before closing the step; a `no-good` is refused unless
-it cites a blocking acceptance item or a failing command.
+check that omits `inputs` fingerprints the step `scope` (the whole checkout only
+when the scope is empty), so a re-verification of an unchanged step reuses its
+green commands. A doc-only fix therefore does not re-run the data pipeline; a
+code or data change invalidates the receipt. The **whole-repository suite belongs
+to the `integration` fan-in step, not to every unit**: a per-unit step declares
+only its own targeted suite, so the full run is paid for once. On `good` the
+plugin files every `followUps` item as a `foreman:followup` issue before closing
+the step; a `no-good` is refused unless it cites a blocking acceptance item or a
+failing command.
 
 `evidenceLevel` (0-5) is stored in `verify.json`. `metaCommand`/`metaExitCode`
 are still accepted for compatibility but no longer decide the verdict.
@@ -381,9 +386,12 @@ acceptance before dispatch, never after a failure.
   A generated report (or a committed claims test) is preferred over a hand-
   written one: a claim the code cannot reproduce is a follow-up, not a gate.
 - **Inputs, not attempts.** Declare `acceptanceChecks` with the paths each
-  command reads. The plugin reuses a passing receipt when those fingerprints are
-  unchanged, so a report-only delta does not re-run the suite. A receipt is
-  invalidated by any change to the declared inputs.
+  command reads; an omitted `inputs` defaults to the step `scope`. The plugin
+  reuses a passing receipt when those fingerprints are unchanged, so a
+  report-only delta does not re-run the suite. A receipt is invalidated by any
+  change to the declared inputs. Keep the full suite on the `integration` fan-in:
+  a per-unit step runs only its own targeted suite, so verification stays as fast
+  as implementation instead of paying for the whole repo on every unit.
 
 A step whose acceptance has no oracle is an incomplete step. A step whose
 blocking acceptance is mostly prose is also incomplete: move the prose to

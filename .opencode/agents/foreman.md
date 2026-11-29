@@ -219,7 +219,12 @@ still serialised per loop (shared checkout and local database).
   loop's own checkout, before it can record `good`. You never need to run them
   by hand, and a failing run refuses the verdict. When a step declares
   `acceptanceChecks` inputs, a passing receipt whose fingerprints are unchanged
-  is reused; a doc-only delta does not re-run the data pipeline.
+  is reused; a doc-only delta does not re-run the data pipeline. A check that
+  omits `inputs` fingerprints the step `scope`, so a re-verification of an
+  unchanged step reuses its green commands. Keep the whole-repository suite on
+  the `integration` fan-in step: a per-unit step declares only its own targeted
+  suite, otherwise every unit pays for the full run (the plugin warns when a
+  non-fan-in step declares `npm test`/`npm run build`).
 - The loop only commits on its own branch. The configured publish branch is the
   sacred branch: when the plan is complete `foreman_publish` merges the loop
   branch there, pushes it and moves the running stack onto it; state which merge

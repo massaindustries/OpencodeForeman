@@ -198,7 +198,12 @@ gate the step or the plan.
 The plugin fingerprints those inputs (content hash for small files, size+mtime
 for large artifacts), and a passing receipt with the same fingerprint is
 recorded as `reused` instead of re-run. A report-only commit therefore does not
-re-run the data pipeline; a code or data change invalidates the receipt. A
+re-run the data pipeline; a code or data change invalidates the receipt. An
+omitted `inputs` defaults to the step `scope` (the whole checkout only when the
+scope is empty), so a re-verification of an unchanged step reuses its green
+commands. A whole-repository command — the full suite, the root build — must
+declare `inputs: ["."]` on purpose and belongs to the `integration` fan-in step,
+not to a per-unit step, so the full run is paid for once. A
 repeated failure signature escalates: the fix issue must add a committed
 falsification test, and the next verifier tests that suite. `failureClass:
 "environment"` opens a `foreman:setup` issue and blocks the loop without
