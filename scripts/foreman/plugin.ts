@@ -2127,6 +2127,90 @@ ${sections}`
 // pushed, foreman_rsi_ship installs and reloads) and the product loop resumes
 // from the same cursor. The card itself never edits the running plugin.
 
+// The waste guard: the coach's second half. The card coaches the *next* pair
+// after a verdict; this stops a turn that is already burning time or resources
+// and hands the worker/verifier the correction. The signals are common sense,
+// not a score: a dispatch in flight far past a reasonable turn, a step offered
+// again and again with no result (earlier than the hard stall cap, so the
+// correction can still save it), or a minutes-per-verified-step burn well above
+// the plan's own pace. Thresholds are env-only, like the dispatch backoff, and
+// FOREMAN_COACH_WASTE=off disables the guard.
+const coachWasteEnabled = (() => {
+  const raw = process.env.FOREMAN_COACH_WASTE
+  return raw === undefined || !["off", "false", "0", "no"].includes(String(raw).trim().toLowerCase())
+})()
+const coachWasteNumber = (name, fallback, min = 0) => {
+  const raw = Number(process.env[name])
+  return Number.isFinite(raw) && raw >= min ? raw : fallback
+}
+/** A dispatch in flight longer than this is wasting a turn: stop it and coach it. */
+const COACH_SLOW_MS = coachWasteNumber("FOREMAN_COACH_SLOW_MS", 45 * 60_000, 60_000)
+/** Back-to-back offers with no result that arm the coach, below the hard fruitless cap. */
+const COACH_WASTE_OFFERS = coachWasteNumber("FOREMAN_COACH_WASTE_OFFERS", 2, 2)
+/** Minutes per verified step above which the whole plan is burning time. 0 disables. */
+const COACH_MINUTES_PER_STEP = coachWasteNumber("FOREMAN_COACH_MINUTES_PER_STEP", 20, 0)
+/** Verified steps needed before the minutes-per-step signal is trusted. */
+const COACH_MIN_VERIFIED = coachWasteNumber("FOREMAN_COACH_MIN_VERIFIED", 3, 1)
+/** Minimum gap between two interventions; a slow but healthy dispatch is never interrupted every tick. */
+const COACH_INTERVENE_MIN_MS = coachWasteNumber("FOREMAN_COACH_INTERVENE_MIN_MS", 10 * 60_000, 0)
+
+// The offending steps that are *in flight right now* and why. Only a live
+// dispatch can be stopped and coached, so the guard never targets a parked or
+// dead step — the stall backoff and the hard cap already own those.
+function coachWaste(state, now) {
+  const active = activeSteps(state)
+  // Only a step whose live child session is known can be stopped and coached;
+  // the lease-only fallback has no session to hand the correction to.
+  const inFlightSteps = active.filter((step) => ACTIVE_STATUSES.includes(step.status) && !step.result
+    && String(step.dispatchSessionID ?? "").trim() && inFlight(step, now))
+  const reasons = []
+  const offenders = new Map()
+  const add = (step, reason) => {
+    if (!step) return
+    reasons.push(reason)
+    offenders.set(Number(step.n), step)
+  }
+  // Plan-level burn: too much wall-clock per verified step. Stopping every live
+  // dispatch is the "stop everything" case; the plan is not closing work fast
+  // enough, so the coach must fit more verified units into the same time.
+  const verified = (state.steps ?? []).filter((step) => step?.status === "verified").length
+  const startedAt = Date.parse(String(state?.startedAt ?? ""))
+  const minutes = Number.isFinite(startedAt) ? Math.max(0, (now - startedAt) / 60_000) : 0
+  if (COACH_MINUTES_PER_STEP > 0 && verified >= COACH_MIN_VERIFIED && inFlightSteps.length) {
+    const minutesPerStep = minutes / verified
+    if (minutesPerStep >= COACH_MINUTES_PER_STEP) {
+      for (const step of inFlightSteps) offenders.set(Number(step.n), step)
+      reasons.push(`the plan is averaging ${minutesPerStep.toFixed(0)} min per verified step over ${verified} step(s), with ${inFlightSteps.length} turn(s) in flight`)
+    }
+  }
+  // Step-level waste: a single turn that has run far too long, or a step that was
+  // already offered again and again without a result.
+  for (const step of inFlightSteps) {
+    const attempts = Number(step.dispatchAttempts ?? 0)
+    const started = Date.parse(String(step.dispatchStartedAt ?? step.dispatchedAt ?? ""))
+    const ageMs = Number.isFinite(started) ? now - started : 0
+    if (attempts >= COACH_WASTE_OFFERS) add(step, `step ${step.n} has been offered ${attempts} time(s) with no result`)
+    else if (ageMs >= COACH_SLOW_MS) add(step, `step ${step.n} has been ${Math.round(ageMs / 60_000)} min in a single turn`)
+  }
+  return { reasons, steps: [...offenders.values()] }
+}
+
+// The correction the coach hands the stopped session: where it went wrong and
+// how to do more with the same space, never a weakened acceptance.
+function coachWasteFeedback(step, reasons) {
+  const kind = String(step?.dispatchKind ?? (step?.status === "implemented" ? "verifier" : "worker"))
+  const target = kind === "verifier" ? "VERIFIER" : "WORKER"
+  const optimize = kind === "verifier"
+    ? "run only the blocking acceptance for this step, declare acceptanceChecks inputs so a passing receipt is reused instead of re-running the pipeline, and return the verdict the moment the blocking command answers"
+    : "cut the work to the blocking acceptance, commit what already passes instead of holding it in one turn, reuse existing receipts, and stop polishing prose once the acceptance is met; if the scope is genuinely wider, say so in the HUMAN line so the loop can split it into another step"
+  return [
+    "COACH (from the foreman): stop the current turn and re-plan.",
+    `WHY: ${reasons.join("; ")}.`,
+    `${target}: ${optimize}. Time and tokens are the budget — fit more verified work into the same space by narrowing the scope and letting the loop run more units in parallel.`,
+    "Report back with the blocking command and its output in the HUMAN line. Do not restart from scratch.",
+  ].join("\n")
+}
+
 function latestVerdict(ledger) {
   let last = null
   for (const entry of ledger) {
@@ -4220,7 +4304,7 @@ export default Plugin.define({
 
       editor.add({
         name: "foreman_next",
-        description: "Return the exact action for this tick. One action returns ACTION: steer | create_step | dispatch_worker | dispatch_verifier | wait | blocked | plan complete; more than one returns ACTION: multi with CAPACITY: workers/max and VERIFY: verifiers/max, and a numbered ACTIONS list (workers first so they overlap the serial verifier, each group ordered by step number, up to the free worker budget of create_step actions with disjoint scopes). steer comes first and is never mixed: an open issue labelled human + loop:<id> is delivered as data before blocked, create_step and every dispatch, and the planning tools refuse until it is acknowledged with foreman_steer. With a unit graph the create_step action names the unit and one shared barrier predicate decides it: dependency units verified, scope disjoint from the active steps and from the other offers, seam verified on the branch for seam-parallel, no barrel outside the integration unit, every fan-in that depends on the unit has its acceptance step (per fan-in, with a unit-specific escape for a unit an already-stepped fan-in also depends on), no dependency plan issue still owned by an unfinished step, and its own fan-in acceptance written before its parallel workers. plan complete is returned only when the graph exists, every unit has a verified step and the pipeline is empty. wait sets state.nextWakeAt so the idle tick does not busy-poll; a dispatch already emitted for a step is not repeated while its child subagent session is alive (the configured lease is only the fallback when no child session id was recorded).",
+        description: "Return the exact action for this tick. One action returns ACTION: steer | create_step | dispatch_worker | dispatch_verifier | coach intervention | coach upgrade | wait | blocked | plan complete; more than one returns ACTION: multi with CAPACITY: workers/max and VERIFY: verifiers/max, and a numbered ACTIONS list (workers first so they overlap the serial verifier, each group ordered by step number, up to the free worker budget of create_step actions with disjoint scopes). steer comes first and is never mixed: an open issue labelled human + loop:<id> is delivered as data before blocked, create_step and every dispatch, and the planning tools refuse until it is acknowledged with foreman_steer. With a unit graph the create_step action names the unit and one shared barrier predicate decides it: dependency units verified, scope disjoint from the active steps and from the other offers, seam verified on the branch for seam-parallel, no barrel outside the integration unit, every fan-in that depends on the unit has its acceptance step (per fan-in, with a unit-specific escape for a unit an already-stepped fan-in also depends on), no dependency plan issue still owned by an unfinished step, and its own fan-in acceptance written before its parallel workers. plan complete is returned only when the graph exists, every unit has a verified step and the pipeline is empty. wait sets state.nextWakeAt so the idle tick does not busy-poll; a dispatch already emitted for a step is not repeated while its child subagent session is alive (the configured lease is only the fallback when no child session id was recorded).",
         input: objectSchema({}),
         execute: async (_input, context) => {
           const store = storeForSession(context?.sessionID)
@@ -4319,6 +4403,48 @@ export default Plugin.define({
                 store.appendLedger({ type: "coach", step: coach.step, verdict: coach.verdict, fixes: coach.fixes, redispatches: coach.redispatches, upgrade: armed })
                 store.saveState(state)
               }
+            }
+          }
+
+          // Mid-loop coach, second half: the waste guard. When an in-flight
+          // turn is burning time or resources — slow, re-offered without a
+          // result, or the whole plan is spending too long per verified step —
+          // the coach stops that worker/verifier and queues the correction into
+          // its session instead of paying for the same turn again. It runs
+          // before every dispatch/create, is rate-limited by a gap, and never
+          // fires with nothing live to stop.
+          if (coachWasteEnabled) {
+            const intervenedAt = Date.parse(String(state.coach?.intervenedAt ?? ""))
+            const sinceIntervene = Number.isFinite(intervenedAt) ? now - intervenedAt : Infinity
+            const alreadyCoached = (step) => Array.isArray(state.coach?.intervened)
+              && state.coach.intervened.some((entry) => Number(entry?.step) === Number(step.n)
+                && String(entry?.sessionID ?? "") === String(step.dispatchSessionID ?? ""))
+            // A step already coached in its current dispatch is skipped: the
+            // correction was delivered, so interrupting it again is a new turn,
+            // not a new signal. A fresh dispatch (new session id) can coach again.
+            const waste = sinceIntervene >= COACH_INTERVENE_MIN_MS ? coachWaste(state, now) : { reasons: [], steps: [] }
+            const targets = waste.steps.filter((step) => !alreadyCoached(step))
+            if (targets.length && waste.reasons.length) {
+              const stopped = []
+              for (const step of targets) {
+                const childID = String(step.dispatchSessionID ?? "").trim()
+                const kind = String(step.dispatchKind ?? (step.status === "implemented" ? "verifier" : "worker"))
+                try { await ctx.session.interrupt({ sessionID: childID, resume: false }) } catch { /* best effort: the correction still queues */ }
+                try { await ctx.session.prompt({ sessionID: childID, text: coachWasteFeedback(step, waste.reasons), delivery: "queue" }) } catch { /* best effort */ }
+                stopped.push({ step: Number(step.n), kind, sessionID: childID })
+              }
+              const prior = Array.isArray(state.coach?.intervened) ? state.coach.intervened : []
+              state.coach = { ...(state.coach ?? {}), intervenedAt: nowIso(), intervened: [...prior, ...stopped].slice(-20) }
+              store.saveState(state)
+              store.appendLedger({ type: "coach_waste", steps: stopped.map((entry) => entry.step), reasons: waste.reasons })
+              return ok([
+                "ACTION: coach intervention",
+                capacity,
+                verifyLine,
+                `COACH: ${waste.reasons.join("; ")}.`,
+                `STOPPED: ${stopped.map((entry) => `step ${entry.step} (${entry.kind}, session ${entry.sessionID})`).join("; ")}`,
+                "INSTRUCTION: the coach stopped the live turn(s) above and queued its correction into each session; they resume with the coach message. Do not re-dispatch these steps in this tick — end the turn. The next tick re-offers them under the tightened brief, and the plan may split a scope that does not fit one turn.",
+              ].join("\n"))
             }
           }
 

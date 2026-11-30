@@ -32,6 +32,11 @@ Also copy the foreman agent, command and skill:
 `.opencode/agents/foreman.md`, `.opencode/commands/foreman.md`,
 `.opencode/skills/always-awake-agent/`.
 
+The automated equivalent is `/foreman update`: it pulls the harness repo from
+GitHub and hands it to `foreman_rsi_ship`, which copies the same folders onto
+every install root and reloads. Use the manual copy only when GitHub is not the
+source of truth.
+
 ## Configuration
 
 The plugin is generic: every project-specific value is configuration, seeded
@@ -252,7 +257,9 @@ then copies `scripts/foreman/` and `.opencode/{agents,skills,commands,plugins}/`
 onto every root in `FOREMAN_RSI_INSTALL`, writes `.foreman/rsi/install.json`,
 and — when `FOREMAN_RSI_RELOAD_COMMAND` is set — runs it so the harness restarts
 on the new version. `FOREMAN_RSI_SOURCE` picks the harness repo when the loop
-root is not it.
+root is not it. `/foreman update` is the operator entry point for this half: it
+pulls the source repo from GitHub and calls `foreman_rsi_ship` with
+`reload: true`, so a new harness version installs without a manual copy.
 
 The safety boundary is the gate, not a human: a worker never edits the running
 plugin, a product loop only reflects and plans, and the install only happens
@@ -322,6 +329,42 @@ already pushed, and it is rate-limited by `FOREMAN_RSI_MIDLOOP_EVERY` steps and
 `FOREMAN_RSI_MIDLOOP_MIN_MS` (default 3 steps / 10 min). `FOREMAN_RSI_MIDLOOP=off`
 disables it. `scripts/foreman/tests/coach-smoke.mjs` covers the card, the upgrade
 and the resume.
+
+#### Waste guard — stop the turn that is burning, then coach it
+
+The card coaches the *next* pair after a verdict; the waste guard intervenes
+*inside* a turn. At every tick, before any new dispatch, the coach asks the
+common-sense question: is a live worker/verifier taking far too long, was a step
+offered again and again with no result, or is the whole plan spending too much
+wall-clock per verified step? When the answer is yes it:
+
+1. **Stops the offending turn** — `ctx.session.interrupt({ resume: false })` on
+   the live child session of each in-flight step that is wasting;
+2. **Queues the correction** into that same session — where it went wrong and
+   how to fit more verified work into the same space (narrow the scope, commit
+   what passes, reuse receipts, run only the blocking acceptance, let the loop
+   parallelise more units);
+3. returns `ACTION: coach intervention`, so the foreman ends the tick and the
+   next one re-offers the step under the tightened brief. A plan-level burn stops
+   **every** live turn; a single slow or stale step stops only itself.
+
+It never fires with nothing live to stop, is rate-limited by a gap, coaches each
+dispatched session at most once (a fresh dispatch can be coached again), and only
+targets a dispatch whose child session id was recorded. Thresholds are env-only,
+like the dispatch backoff:
+
+| env | default | meaning |
+| --- | --- | --- |
+| `FOREMAN_COACH_WASTE` | `on` | `off` disables the guard |
+| `FOREMAN_COACH_SLOW_MS` | `2700000` (45 min) | a live turn older than this is wasting time |
+| `FOREMAN_COACH_WASTE_OFFERS` | `2` | offers with no result that arm the coach (below the hard fruitless cap) |
+| `FOREMAN_COACH_MINUTES_PER_STEP` | `20` | minutes per verified step above which the plan burns; `0` disables |
+| `FOREMAN_COACH_MIN_VERIFIED` | `3` | verified steps before the burn signal is trusted |
+| `FOREMAN_COACH_INTERVENE_MIN_MS` | `600000` (10 min) | minimum gap between two interventions |
+
+`scripts/foreman/tests/coach-waste-smoke.mjs` covers the slow turn, the healthy
+turn left alone, the rate limit, the plan-level stop and `FOREMAN_COACH_WASTE=off`;
+`npm run foreman:coach` runs it with `coach-smoke.mjs`.
 
 ## Attempts and rework
 

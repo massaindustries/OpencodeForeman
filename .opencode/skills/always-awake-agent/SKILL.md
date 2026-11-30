@@ -165,6 +165,11 @@ loop. Re-open one section only when the returned action is genuinely unclear.
      in the `HARNESS:` repo, let the harness suite gate it, commit and push,
      `foreman_rsi_ship`, then call `foreman_next` to resume this loop. The
      cursor and active steps are unchanged. A red suite aborts it.
+   - `coach intervention` → the coach stopped a live worker/verifier that was
+     burning time or resources and queued its correction into that session (the
+     alert names the stopped steps). Do not re-dispatch them in this tick; end
+     the turn and call `foreman_next` after, which re-offers them under the
+     tightened brief.
 4. Record what came back, always with a three-line `humanUpdate` (see
    *Update for Human*):
    - worker → `foreman_result` (commit, command, exitCode, summary,

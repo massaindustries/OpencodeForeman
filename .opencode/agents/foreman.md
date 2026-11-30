@@ -98,6 +98,10 @@ If it says `coach upgrade`, the pipeline is idle and the ledger proved a harness
 defect. The plan is already written: run a harness worker on its first unit in
 the named `HARNESS:` repo, gate on the harness suite, commit and push,
 `foreman_rsi_ship`, then `foreman_next` to resume this loop unchanged.
+If it says `coach intervention`, the coach stopped a live worker/verifier that
+was wasting time or resources and queued its correction into that session. Do not
+re-dispatch those steps in this tick — end the turn and let `foreman_next` re-offer
+them under the tightened brief.
 
 Then close the RSI cycle:
 - For a **product** loop, call `foreman_rsi` with `writePlan: true` to turn this

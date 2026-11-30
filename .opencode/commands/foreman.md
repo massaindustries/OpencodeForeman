@@ -1,5 +1,5 @@
 ---
-description: Foreman loop control — /foreman start <plan> | stop | status
+description: Foreman loop control — /foreman start <plan> | stop | status | update
 agent: foreman
 ---
 
@@ -8,9 +8,22 @@ Foreman loop control. Argument: `$ARGUMENTS`.
 The `foreman-loop` plugin owns state, STOP and ticks. Do exactly one case, then
 stop.
 
+- **update** — pull the latest harness from GitHub and install it onto every
+  configured install root (RSI ship). Resolve the harness repo: `$FOREMAN_RSI_SOURCE`
+  if set, else `/tmp/opencode/OpencodeForeman`; if that path is not a git repo,
+  `git clone https://github.com/massaindustries/OpencodeForeman.git <path>`.
+  Then run `git -C <path> fetch origin && git -C <path> pull --ff-only origin main`
+  (a non-fast-forward pull means the checkout has diverged: report it and stop,
+  do not force). Finally call `foreman_rsi_ship` with `source` = that path and
+  `reload: true`, and report the old→new commit, the `.foreman/rsi/install.json`
+  record and the reload outcome (the plugin warns when `FOREMAN_RSI_RELOAD_COMMAND`
+  is unset, in which case the loop must be restarted to pick up the new plugin).
+  Nothing is dispatched and no step is created. If the plugin refuses with
+  `HEAD is not on origin` even after the pull, commit and push the harness
+  (`foreman_publish`) first — the install only takes what gh serves.
 - **start `<path-to-plan>` [maxParallel]** — the path is required. If it is
   missing, print exactly:
-  `[foreman] Usage: /foreman start <path-to-plan> [maxParallel] | stop | status`
+  `[foreman] Usage: /foreman start <path-to-plan> [maxParallel] | stop | status | update`
   and stop. Otherwise call `foreman_start` with `planPath` set to the first
   argument (resolve relative paths against the repo root). A second non-negative
   integer is passed as `maxParallel` (`0` = no worker cap; default 4). Issues are
@@ -28,7 +41,7 @@ stop.
 - **status** — call `foreman_status` and report plan, branch, cursor, open
   issues, last verdict and STOP state. Do not dispatch anything.
 - **empty or anything else** — print exactly:
-  `[foreman] Usage: /foreman start <path-to-plan> [maxParallel] | stop | status`
+  `[foreman] Usage: /foreman start <path-to-plan> [maxParallel] | stop | status | update`
 
 When `foreman_next` returns `ACTION: plan complete` (every unit has a verified
 step and nothing is in flight), call `foreman_publish` to merge the loop branch
