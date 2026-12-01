@@ -149,6 +149,14 @@ const CONFIG = {
   midLoopEvery: Math.max(1, Number(process.env.FOREMAN_RSI_MIDLOOP_EVERY ?? 3) || 3),
   /** Minimum wall-clock gap between two mid-loop upgrades. */
   midLoopMinMs: Math.max(0, Number(process.env.FOREMAN_RSI_MIDLOOP_MIN_MS ?? 600_000) || 0),
+  /**
+   * One checkout per loop. When on, workers and verifiers work in the loop's
+   * own worktree instead of a disposable tree per step, so a plan runs serially
+   * and a failed attempt is dropped with git reset/clean before the next one.
+   * Parallelism stays across loops. Off by default; set FOREMAN_SHARED_WORKTREE=1
+   * (or "sharedWorktree": true) to opt in.
+   */
+  sharedWorktree: String(process.env.FOREMAN_SHARED_WORKTREE ?? "").trim(),
 }
 const ENV_SET = (key) => process.env[key] !== undefined
 const ENV_KEY = {
@@ -169,6 +177,7 @@ const ENV_KEY = {
   midLoopRsi: "FOREMAN_RSI_MIDLOOP",
   midLoopEvery: "FOREMAN_RSI_MIDLOOP_EVERY",
   midLoopMinMs: "FOREMAN_RSI_MIDLOOP_MIN_MS",
+  sharedWorktree: "FOREMAN_SHARED_WORKTREE",
 }
 /** CONFIG keys whose value is a list rather than a scalar string. */
 const LIST_KEYS = new Set(["barrels", "rsiInstall"])
@@ -183,6 +192,13 @@ function applyConfigFile(root) {
   }
   CONFIG.publishBranch = CONFIG.publishBranch || "main"
 }
+const TRUTHY = /^(?:1|true|on|yes)$/i
+/**
+ * One checkout per loop. On, workers and verifiers share the loop's worktree:
+ * the loop is serial and there is no per-step tree to create, reset or retire.
+ * Off, every step gets its own disposable tree (the historical behaviour).
+ */
+const sharedTree = () => TRUTHY.test(String(CONFIG.sharedWorktree ?? "").trim())
 /** Human-facing name of the stack the live switch restarts. */
 function stackText() {
   const ports = []
@@ -2338,6 +2354,7 @@ function maxParallelInput(value, fallback = DEFAULT_MAX_PARALLEL) {
   return Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : fallback
 }
 const maxParallelOf = (state) => {
+  if (sharedTree()) return 1
   const value = Number(state?.maxParallel)
   if (Number.isInteger(value) && value === 0) return UNLIMITED_PARALLEL
   return Number.isInteger(value) && value >= 1 ? value : DEFAULT_MAX_PARALLEL
@@ -2371,6 +2388,7 @@ const workerCount = (state) => activeSteps(state)
 const verifyCount = (state) => activeSteps(state)
   .filter((step) => !heldFanIn(state, step) && step.status === "implemented").length
 const maxVerifyOf = (state) => {
+  if (sharedTree()) return 1
   const value = Number(state?.maxVerify)
   return Number.isInteger(value) && value >= 1 ? value : DEFAULT_MAX_VERIFY
 }
@@ -4659,11 +4677,17 @@ export default Plugin.define({
           const inFlightVerifiers = active.filter((step) => step.status === "implemented" && inFlight(step, now)).length
           const verifySlots = Math.max(0, maxVerify - inFlightVerifiers)
           // Workers first: they are launched in the background, so they overlap
-          // the serial verifier instead of waiting for it.
-          const actions = [
-            ...workers.sort(byNumber),
-            ...verifiers.sort(byNumber).slice(0, verifySlots),
-          ]
+          // the serial verifier instead of waiting for it. With a shared checkout
+          // they cannot overlap: while anything is in flight no new action is
+          // offered, and otherwise a single worker/verifier at a time.
+          const actions = sharedTree()
+            ? (active.some((step) => step.status !== "verified" && inFlight(step, now))
+                ? []
+                : [...workers.sort(byNumber), ...verifiers.sort(byNumber)].slice(0, 1))
+            : [
+                ...workers.sort(byNumber),
+                ...verifiers.sort(byNumber).slice(0, verifySlots),
+              ]
           // Workers always run in the background: the tick ends right after the
           // launch, so the loop can create the next unit, dispatch another
           // worker and verify a finished step while this one runs. A foreground
@@ -5025,7 +5049,7 @@ export default Plugin.define({
 
       editor.add({
         name: "foreman_worktree",
-        description: "Create or reset the one worktree a step (or this loop's verifier) works in. The tree is detached from the loop branch tip, wiped of the previous attempt and given node_modules hardlinked from the loop checkout, so a new tree costs seconds instead of a full install. A fix reuses the same path. Returns WORKTREE and BASE; the worker/verifier must work there and return that path.",
+        description: "Create or reset the one worktree a step (or this loop's verifier) works in. The tree is detached from the loop branch tip, wiped of the previous attempt and given node_modules hardlinked from the loop checkout, so a new tree costs seconds instead of a full install. A fix reuses the same path. Returns WORKTREE and BASE; the worker/verifier must work there and return that path. With FOREMAN_SHARED_WORKTREE it returns the loop's single checkout instead: no per-step tree, the loop runs serially.",
         input: objectSchema({
           step: { type: "integer", minimum: 1, description: "Step number that owns the worktree (required for kind worker)" },
           kind: { type: "string", enum: ["worker", "verifier"], description: "worker (default): the step's own tree; verifier: the single slot this loop's verifiers share" },
@@ -5053,6 +5077,52 @@ export default Plugin.define({
               path.join(root, "node_modules"),
             ].filter((candidate) => candidate && isDirectory(candidate))
             const modulesFrom = moduleSources[0] ?? ""
+
+            // Shared checkout: one tree per loop. A worker and a verifier both
+            // work in the loop's own checkout, on its branch, so the loop runs
+            // serially and no disposable per-step tree is ever created. The
+            // previous attempt's uncommitted edits are reset (its commits stay).
+            if (sharedTree()) {
+              const shared = loopCheckout || root
+              const tipRes = await run(`git rev-parse --verify ${shellQuote(`${branch}^{commit}`)}`, { cwd: root })
+              const tip = tipRes.stdout.trim()
+              if (tipRes.exitCode !== 0 || !tip) return ok(`REFUSED: cannot resolve ${branch}: ${tail(tipRes.stderr || tipRes.stdout, 400)}`)
+              if (reset) {
+                await run("git reset --hard", { cwd: shared })
+                await run("git clean -fdx -e node_modules", { cwd: shared })
+              }
+              const sharedBase = (await run("git rev-parse HEAD", { cwd: shared })).stdout.trim() || tip
+              if (kind === "verifier") {
+                delete state.nextWakeAt
+                store.saveState(state)
+                store.appendLedger({ type: "worktree_slot", kind: "shared", path: shared, base: sharedBase, nodeModules: "present" })
+                return ok([
+                  `VERIFIER_WORKTREE: ${shared}`,
+                  `BASE: ${sharedBase}`,
+                  "NODE_MODULES: present",
+                  "INSTRUCTION: the loop's one checkout. Give this path to the verifier brief; it must work only there, write verify-report.md there and never create a worktree of its own.",
+                ].join("\n"))
+              }
+              const nShared = Number(input?.step)
+              const sharedStep = state.steps.find((item) => Number(item.n) === nShared)
+              if (!sharedStep) return ok(`REFUSED: step ${Number.isFinite(nShared) ? nShared : "(missing)"} does not exist.`)
+              if (sharedStep.status === "verified") return ok(`REFUSED: step ${nShared} is verified.`)
+              sharedStep.worktree = shared
+              sharedStep.worktreeBase = sharedBase
+              sharedStep.worktreeAt = nowIso()
+              delete state.nextWakeAt
+              store.saveState(state)
+              store.writeStep(nShared, "step.json", sharedStep)
+              store.appendLedger({ type: "worktree_slot", kind: "shared", step: nShared, path: shared, base: sharedBase, nodeModules: "present" })
+              return ok([
+                `WORKTREE: ${shared}`,
+                `BASE: ${sharedBase}`,
+                "NODE_MODULES: present",
+                `ATTEMPT: ${stepAttempts(sharedStep)}`,
+                "- shared checkout: the loop's one worktree, on its branch. No per-step tree is created; the previous attempt's uncommitted edits were reset.",
+                "INSTRUCTION: put this path in the worker brief. The worker commits there on the loop branch and returns WORKTREE with that path; foreman_result records the commit already on the branch.",
+              ].join("\n"))
+            }
 
             if (kind === "verifier") {
               const target = String(state?.verifyWorktree?.path ?? "").trim()

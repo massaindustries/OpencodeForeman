@@ -394,6 +394,14 @@ The verifier gets one slot per loop (`kind: "verifier"`, `.foreman/active/<Loop>
 also pre-installed, reset before each verify so it never sees the worker's work
 in progress.
 
+With `FOREMAN_SHARED_WORKTREE` on there is **one checkout per loop** instead:
+workers and verifiers work in the loop's own worktree, on its branch, and no
+per-step tree or verifier slot is created. The loop is then serial
+(`maxParallel`/`maxVerify` collapse to 1), the previous attempt is dropped with
+`git reset --hard` + `git clean -fdx -e node_modules`, and a worker's commit is
+already on the branch, so `foreman_result` records it instead of cherry-picking
+it. Parallelism stays across loops, never inside one.
+
 Trees are disposable: a verified step retires its tree on the spot, a resume
 sweeps the ones a stop or a crash left behind, and `foreman_publish` removes
 every remaining tree, the verifier slot, the loop checkout and the loop branch

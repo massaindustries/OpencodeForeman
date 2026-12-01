@@ -125,6 +125,7 @@ file.
 | `rsiInstall` | `FOREMAN_RSI_INSTALL` | `[]` | Roots that receive a synced harness when RSI ships a new version |
 | `rsiReloadCommand` | `FOREMAN_RSI_RELOAD_COMMAND` | _(none)_ | Command that reloads the harness on the new version |
 | `rsiSource` | `FOREMAN_RSI_SOURCE` | _(loop root)_ | Harness repo `foreman_rsi_ship` syncs from |
+| `sharedWorktree` | `FOREMAN_SHARED_WORKTREE` | `false` | One checkout per loop: workers and verifiers share the loop's own worktree, so a plan runs serially (no per-step tree). Parallelism stays across loops |
 
 Example `.foreman/foreman.config.json`:
 
