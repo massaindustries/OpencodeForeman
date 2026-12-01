@@ -4141,7 +4141,7 @@ export default Plugin.define({
 
       editor.add({
         name: "foreman_rsi_ship",
-        description: "Install and reload a verified harness version (the fix -> reload -> gh half of RSI). Refuses unless the harness repo has no uncommitted files and its HEAD is already on origin/<branch> (push it with foreman_publish first, so the next run installs the published version). Then it copies scripts/foreman/ and .opencode/{agents,skills,commands,plugins}/ from the harness repo onto every configured install root (FOREMAN_RSI_INSTALL), records .foreman/rsi/install.json, and with FOREMAN_RSI_RELOAD_COMMAND set runs it so the running harness restarts on the new code. A worker never does this; the foreman calls it only after the harness plan is verified and published.",
+        description: "Install and reload a verified harness version (the fix -> reload -> gh half of RSI). Refuses unless the harness repo has no uncommitted files and its HEAD is already on origin/<branch> (push it with foreman_publish first, so the next run installs the published version). Then it copies scripts/foreman/ and .opencode/{agents,skills,commands,plugins}/ from the harness repo onto every configured install root (FOREMAN_RSI_INSTALL), records .foreman/rsi/install.json, and with FOREMAN_RSI_RELOAD_COMMAND set runs it so the running harness restarts on the new code. A target with no .foreman/foreman.config.json gets a starter one (rsiSource + rsiInstall) so RSI and /foreman update are wired on a fresh install. A worker never does this; the foreman calls it only after the harness plan is verified and published.",
         input: objectSchema({
           targets: { type: "array", items: { type: "string" }, description: "Install roots (absolute, or relative to the harness repo). Default: FOREMAN_RSI_INSTALL." },
           source: { type: "string", description: "Harness repo to sync from. Default: FOREMAN_RSI_SOURCE, else the loop's own root." },
@@ -4211,7 +4211,15 @@ export default Plugin.define({
                 if (result.changed) parts.push({ part, files: result.files, changed: result.changed })
               }
             }
-            results.push({ target, files, changed, parts })
+            // A fresh install must come up with RSI/update already wired: when
+            // the target has no config yet, seed one so foreman_rsi,
+            // foreman_rsi_ship and /foreman update work without manual setup.
+            const configFile = path.join(target, ".foreman", "foreman.config.json")
+            const seeded = !fileExists(configFile)
+            if (seeded && input?.dryRun !== true) {
+              writeJson(configFile, { rsiSource: source, rsiInstall: [target] })
+            }
+            results.push({ target, files, changed, parts, seeded })
           }
           if (!results.length) return ok(`REFUSED: every target resolves to the harness repo itself (${source}); nothing to install.`)
 
@@ -4223,7 +4231,7 @@ export default Plugin.define({
               branch,
               commit,
               message: String(input?.message ?? "").trim() || `rsi install ${shortSha(commit)}`,
-              targets: results.map((result) => ({ target: result.target, files: result.files, changed: result.changed })),
+              targets: results.map((result) => ({ target: result.target, files: result.files, changed: result.changed, seeded: result.seeded })),
             })
           }
           let reload = null
@@ -4243,7 +4251,7 @@ export default Plugin.define({
           }
           const lines = [
             dryRun ? `DRY RUN: ${shortSha(commit)} on ${branch} -> ${results.length} target(s)` : `INSTALLED ${shortSha(commit)} on ${branch}${reload ? ` (reload exit ${reload.exitCode})` : ""}`,
-            ...results.map((result) => `- ${result.target}: ${result.changed} changed / ${result.files} file(s)${result.parts.length ? ` (${result.parts.map((part) => `${part.part} ${part.changed}`).join(", ")})` : ""}`),
+            ...results.map((result) => `- ${result.target}: ${result.changed} changed / ${result.files} file(s)${result.parts.length ? ` (${result.parts.map((part) => `${part.part} ${part.changed}`).join(", ")})` : ""}${result.seeded ? (dryRun ? " · would seed .foreman/foreman.config.json" : " · seeded .foreman/foreman.config.json (RSI/update ready)") : ""}`),
           ]
           if (reload && reload.exitCode !== 0) {
             lines.push(`The reload command failed (exit ${reload.exitCode}):`)

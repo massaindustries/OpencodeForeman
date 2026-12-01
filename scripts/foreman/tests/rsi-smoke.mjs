@@ -244,10 +244,16 @@ await scenario("RSI ship: refuses without git provenance, then installs a pushed
   const manifest = JSON.parse(fs.readFileSync(path.join(repo, ".foreman/rsi/install.json"), "utf8"))
   assert.equal(manifest.targets[0].target, target)
   assert.ok(manifest.commit)
+  // A fresh install seeds a starter config so RSI/update are wired immediately.
+  assert.match(shipped, /seeded \.foreman\/foreman\.config\.json/)
+  const seededConfig = JSON.parse(fs.readFileSync(path.join(target, ".foreman/foreman.config.json"), "utf8"))
+  assert.equal(seededConfig.rsiSource, repo)
+  assert.deepEqual(seededConfig.rsiInstall, [target])
 
-  // Idempotent: a second ship changes nothing.
+  // Idempotent: a second ship changes nothing and does not reseed.
   const again = await call(tools, "foreman_rsi_ship", { source: repo, targets: [target], reload: false })
   assert.match(again, /0 changed \/ 2 file\(s\)/)
+  assert.doesNotMatch(again, /seeded/)
 })
 
 await scenario("RSI: the plan lands in the harness repo when FOREMAN_RSI_SOURCE is set", async () => {

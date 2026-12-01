@@ -261,7 +261,9 @@ clean and its HEAD is already on `origin/<branch>` (so `foreman_publish` ran),
 then copies `scripts/foreman/` and `.opencode/{agents,skills,commands,plugins}/`
 onto every root in `FOREMAN_RSI_INSTALL`, writes `.foreman/rsi/install.json`,
 and — when `FOREMAN_RSI_RELOAD_COMMAND` is set — runs it so the harness restarts
-on the new version. `FOREMAN_RSI_SOURCE` picks the harness repo when the loop
+on the new version. A target with no `.foreman/foreman.config.json` gets a
+starter one (`rsiSource` + `rsiInstall`) so RSI and `/foreman update` are wired on
+a fresh install. `FOREMAN_RSI_SOURCE` picks the harness repo when the loop
 root is not it. `/foreman update` is the operator entry point for this half: it
 pulls the source repo from GitHub and calls `foreman_rsi_ship` with
 `reload: true`, so a new harness version installs without a manual copy.
