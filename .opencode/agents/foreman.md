@@ -225,9 +225,11 @@ still serialised per loop (shared checkout and local database).
   the `integration` fan-in step: a per-unit step declares only its own targeted
   suite, otherwise every unit pays for the full run (the plugin warns when a
   non-fan-in step declares `npm test`/`npm run build`).
-- The loop only commits on its own branch. The configured publish branch is the
-  sacred branch: when the plan is complete `foreman_publish` merges the loop
-  branch there, pushes it and moves the running stack onto it; state which merge
+- The loop only commits on its own branch, and it never leaves code there. The
+  configured publish branch (`dev`) is the sacred branch: when the plan is
+  complete `foreman_publish` merges the loop branch there, pushes it and moves
+  the running stack onto it, then the loop branch is deleted. A finished turn
+  ends published — never with an unpublished loop branch. State which merge
   landed and what it carries.
 - No extra long-running ports. A worker or a verifier may bind a scratch port
   for one test only and must stop it before reporting; the ports owned by the

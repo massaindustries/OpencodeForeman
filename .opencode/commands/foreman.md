@@ -45,8 +45,10 @@ stop.
 
 When `foreman_next` returns `ACTION: plan complete` (every unit has a verified
 step and nothing is in flight), call `foreman_publish` to merge the loop branch
-into the configured publish branch, push it and move the running stack onto that
-merge, then call `foreman_stop` with reason `plan complete` and report it once.
+into `dev`, push it and move the running stack onto that merge, then call
+`foreman_stop` with reason `plan complete` and report it once. Never end a turn
+with code left on the loop branch: the publish deletes it, and an unpublished
+loop branch is a bug, not a save point.
 
 To steer a running loop without opening the chat, open an issue on GitHub with
 the labels `human` and `loop:<Name>` (for example `loop:Harnesser`) and write the

@@ -524,6 +524,11 @@ for the serial verifier while the other workers keep running.
 
 ## Publishing and the live switch
 
+- **Never leave code on the loop branch.** A finished plan is merged into the
+  publish branch (`dev`) and the loop branch is deleted; a loop branch left
+  carrying unmerged commits is a bug, not a save point. The end of a turn is
+  deterministic: publish — merge into `dev`, push, run the live switch — and only
+  then stop. No stray branches, no half-published work, no improvising.
 - **The configured publish branch is the sacred branch.** Every complete plan
   lands there: the loop merges nothing itself, `foreman_publish` merges the loop
   branch into `origin/<publish branch>` with `--no-ff` in a throwaway worktree,

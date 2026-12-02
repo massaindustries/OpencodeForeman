@@ -118,8 +118,8 @@ const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\
 const CONFIG = {
   /** Model pinned on step briefs and dispatch instructions. Empty = inherit. */
   model: String(process.env.FOREMAN_MODEL ?? "").trim(),
-  /** Branch a complete plan is merged into. */
-  publishBranch: String(process.env.FOREMAN_PUBLISH_BRANCH ?? "main").trim() || "main",
+  /** Branch a complete plan is merged into. `dev` is the integration branch. */
+  publishBranch: String(process.env.FOREMAN_PUBLISH_BRANCH ?? "dev").trim() || "dev",
   /** Command that moves the running stack onto the publish merge. Empty = none. */
   liveCommand: String(process.env.FOREMAN_LIVE_COMMAND ?? "").trim(),
   /** Shared contract surfaces only an integration step may touch. */
@@ -190,7 +190,7 @@ function applyConfigFile(root) {
     if (ENV_SET(ENV_KEY[key])) continue
     CONFIG[key] = LIST_KEYS.has(key) ? splitList(file[key]) : String(file[key]).trim()
   }
-  CONFIG.publishBranch = CONFIG.publishBranch || "main"
+  CONFIG.publishBranch = CONFIG.publishBranch || "dev"
 }
 const TRUTHY = /^(?:1|true|on|yes)$/i
 /**

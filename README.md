@@ -112,7 +112,7 @@ file.
 | Key | Env var | Default | Meaning |
 | --- | --- | --- | --- |
 | `model` | `FOREMAN_MODEL` | _(inherit)_ | Model pinned on step briefs and dispatch instructions |
-| `publishBranch` | `FOREMAN_PUBLISH_BRANCH` | `main` | Branch a complete plan is merged into |
+| `publishBranch` | `FOREMAN_PUBLISH_BRANCH` | `dev` | Branch a complete plan is merged into (the integration/sacred branch) |
 | `liveCommand` | `FOREMAN_LIVE_COMMAND` | _(none)_ | Command that moves the running stack onto the publish merge |
 | `barrels` | `FOREMAN_BARRELS` | `[]` | Shared contract surfaces only an integration step may touch |
 | `authLaneFallback` | `FOREMAN_AUTH_LANE_FALLBACK` | _(none)_ | Stack URL when a browser lane names none |
@@ -131,7 +131,7 @@ Example `.foreman/foreman.config.json`:
 
 ```json
 {
-  "publishBranch": "main",
+  "publishBranch": "dev",
   "liveCommand": "npm run live",
   "barrels": ["shared/contracts/src/index.ts"]
 }
